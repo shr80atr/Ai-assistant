@@ -97,14 +97,10 @@ export async function POST(req: Request) {
       headers: {
         "X-Chat-Session-Id": activeSessionId,
       },
-      onError: (error) => {
-        console.error("Tars Stream Error:", error);
-        return error instanceof Error ? error.message : String(error);
-      },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown server error";
-    console.error("Tars API Error:", err);
+    console.error("POST /api/chat error:", err);
     return new Response(message, { status: 500 });
   }
 }
