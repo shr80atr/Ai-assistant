@@ -1,111 +1,64 @@
-# ✨ Nova AI
+# Nova AI
 
-A modern, full-stack streaming AI assistant built with **Next.js (App Router)**, **React**, **Tailwind CSS**, **Vercel AI SDK**, and **Prisma ORM**, featuring persistent chat history and a responsive sidebar interface.
+A full-stack AI chat web application built with **Next.js**, **Prisma** (v7 with `prisma7.config.ts`), and **SQLite**, containerized with **Docker** for production deployment. API credentials are stored securely using server-side `HttpOnly` cookies and environment variables instead of `localStorage`, while chat history is persisted on a Docker volume.
 
----
+## Features
 
-## 🚀 Key Features
+- **Persistent Chat Sessions:** Create, rename, switch between, and delete chat conversations stored in SQLite.
+- **Secure Credential Management:** Configure `Base URL`, `API Key`, and `Model ID` through a dedicated server-side `HttpOnly` cookie endpoint or environment variables—preventing client-side exposure.
+- **OpenAI-Compatible Model Routing:** Connect to custom OpenAI-compatible API providers and stream responses in real time.
+- **Production Docker Setup:** Multi-stage `Dockerfile` configured for native `better-sqlite3` compilation, Prisma client generation, automatic database migrations on startup, and persistent volume storage.
 
-- **Real-Time Streaming:** Token-by-token responses powered by Vercel AI SDK (`streamText` & `useChat`) with instant stop-generation support.
-- **Persistent Chat History:** Automatically saves chat threads (`ChatSession`) and individual messages (`ChatMessage`) in a database via Prisma ORM.
-- **Sidebar Session Management:** Browse previous conversations, filter chats via live search, switch seamlessly between threads, and start a fresh chat anytime.
-- **Customizable System Prompt:** Modify the assistant's instructions and persona on the fly from the settings modal.
-- **Polished Developer UX:** Dark and light themes with `localStorage` persistence, one-click message copying, starter prompt cards, and smooth auto-scrolling.
+## Tech Stack
 
----
+- **Frontend & API:** Next.js (Standalone output), TypeScript, Tailwind CSS
+- **AI Integration:** Vercel AI SDK (`ai`) with OpenAI-compatible providers
+- **Database & ORM:** SQLite (`better-sqlite3`), Prisma v7 (`prisma7.config.ts`)
+- **Containerization:** Docker & Docker Compose
 
-## 🛠️ Tech Stack
+## Prerequisites
 
-- **Framework:** Next.js 16 (App Router) & React 19
-- **Styling & Icons:** Tailwind CSS 4 & Lucide React
-- **AI Integration:** Vercel AI SDK (`ai`, `@ai-sdk/react`, `@ai-sdk/openai`) with OpenAI-compatible endpoints
-- **Database & ORM:** Prisma ORM 7 (`@prisma/client`, `@prisma/adapter-better-sqlite3`, SQLite)
-- **Language:** TypeScript 5
+- [Docker](https://docs.docker.com/get-docker/) and [Docker Compose](https://docs.docker.com/compose/install/)
+- An OpenAI-compatible API key and endpoint URL (optional at startup; can be configured directly in the app UI)
 
----
+## Getting Started with Docker
 
-## 📁 Project Structure
+### 1. Configure Environment Variables (Optional)
 
-```text
-├── app/
-│   ├── api/
-│   │   ├── chat/
-│   │   │   └── route.ts          # Streaming chat endpoint & message persistence
-│   │   └── sessions/
-│   │       ├── route.ts          # List and search saved chat sessions
-│   │       └── [id]/
-│   │           └── route.ts      # Retrieve messages for a specific session
-│   └── page.tsx                  # Main chat interface, sidebar, and settings modal
-├── lib/
-│   └── prisma.ts                 # Singleton PrismaClient instance with SQLite adapter
-├── prisma/
-│   ├── schema.prisma             # Database models (ChatSession, ChatMessage)
-│   └── migrations/               # Database migration history
-├── prisma.config.ts              # Prisma 7 datasource configuration
-├── .env                          # Environment variables (excluded from Git)
-└── package.json
-```
-
----
-
-## ⚙️ Environment Variables
-
-Create a `.env` file in the root of your project and configure the following variables:
+Create a `.env` file in the project root if you want to provide default server-side credentials:
 
 ```env
-DATABASE_URL="file:./dev.db"
-OPENAI_API_KEY="your_api_key_here"
-OPENAI_BASE_URL="your_base_url_here"
-```
+OPENAI_API_KEY=your_api_key_here
+OPENAI_BASE_URL=[your_api_key](your_api_key) 
+'''
 
-> **Security Note:** Never commit `.env` or `.env.local` files containing real API keys or credentials to version control.
 
----
+### 2. Build and Run the Container
+Bash
+docker compose up -d --build
+If the image has already been built and you only need to start the container:
 
-## 📦 Getting Started
+Bash
+docker compose up -d
+###3. Verify Startup Logs
+Check that Prisma migrations and the Next.js server start cleanly:
 
-### 1. Install Dependencies
+Bash
+docker compose logs -f
+Once running, open your browser at:
 
-```bash
-npm install
-```
+Plaintext
+http://localhost:3000
+Container & Database Management
+Action	Command	Description
+Check status	docker compose ps	View running status of nova-ai-app
+View logs	docker compose logs -f	Follow live application and migration logs
+Restart service	docker compose restart	Restart the container while keeping SQLite data
+Stop service	docker compose down	Stop and remove the container (preserves nova_sqlite_data volume)
+Full reset	docker compose down -v	Remove the container and delete the SQLite volume
+Architecture Notes
+Database Persistence: The SQLite database file is stored at /app/data/prod.db inside the container and mounted to the named Docker volume nova_sqlite_data.
 
-### 2. Run Migrations & Generate Prisma Client
+Automatic Migrations: On container startup, ./node_modules/.bin/prisma migrate deploy runs before node server.js so the schema is always up to date.
 
-```bash
-npx prisma migrate dev --name init
-npx prisma generate
-```
-
-### 3. Start the Development Server
-
-```bash
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000) in your browser to start chatting.
-
----
-
-## 🗄️ Useful Prisma Commands
-
-- **Open visual database browser:**
-  ```bash
-  npx prisma studio
-  ```
-- **Regenerate Prisma Client after schema updates:**
-  ```bash
-  npx prisma generate
-  ```
-- **Reset local development database:**
-  ```bash
-  npx prisma migrate reset
-  ```
-
----
-
-## 🗺️ Roadmap
-
-- [ ] Rich Markdown rendering & syntax-highlighted code blocks with per-block copy buttons
-- [ ] Multi-model switcher in the header
-- [ ] Authentication & user-scoped conversation history
+Native Dependencies: The deps build stage installs python3, make, and g++ on node:22-alpine to compile better-sqlite3 cleanly.

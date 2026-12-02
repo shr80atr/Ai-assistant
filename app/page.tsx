@@ -27,10 +27,10 @@ import {
   Loader2,
   Pencil,
   Trash2,
+  RefreshCw,
 } from "lucide-react";
 
-const MODEL_ID = "gpt-6.2-astra";
-const MODEL_LABEL = "GPT-6.2-Astra";
+const DEFAULT_MODEL_ID = "gpt-5.5";
 
 type SessionItem = {
   id: string;
@@ -87,19 +87,80 @@ export default function ChatPage() {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
 
+  // Dynamic Provider & Model states
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [customApiKey, setCustomApiKey] = useState("");
+  const [modelName, setModelName] = useState(DEFAULT_MODEL_ID);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [isFetchingModels, setIsFetchingModels] = useState(false);
+  const [providerStatus, setProviderStatus] = useState<string | null>(null);
+
   // Rename & Delete states
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
 
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const prevBusyRef = useRef(false);
+
+  const customBaseUrlRef = useRef(customBaseUrl);
+  const customApiKeyRef = useRef(customApiKey);
+  const modelNameRef = useRef(modelName);
+  const systemPromptRef = useRef(systemPrompt);
+  const sessionIdRef = useRef(sessionId);
+
+  useEffect(() => {
+    customBaseUrlRef.current = customBaseUrl;
+  }, [customBaseUrl]);
+
+  useEffect(() => {
+    customApiKeyRef.current = customApiKey;
+  }, [customApiKey]);
+
+  useEffect(() => {
+    modelNameRef.current = modelName;
+  }, [modelName]);
+
+  useEffect(() => {
+    systemPromptRef.current = systemPrompt;
+  }, [systemPrompt]);
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
   const { messages, sendMessage, setMessages, status, stop, error } = useChat({
     transport: new DefaultChatTransport({
       api: "/api/chat",
+      headers: () => {
+        const headers: Record<string, string> = {};
+        const key =
+          customApiKeyRef.current.trim() ||
+          (typeof window !== "undefined"
+            ? localStorage.getItem("nova_api_key")?.trim() || ""
+            : "");
+        const base =
+          customBaseUrlRef.current.trim() ||
+          (typeof window !== "undefined"
+            ? localStorage.getItem("nova_base_url")?.trim() || ""
+            : "");
+
+        if (key) headers["x-api-key"] = key;
+        if (base) headers["x-base-url"] = base;
+        return headers;
+      },
+      body: () => ({
+        model:
+          modelNameRef.current.trim() ||
+          (typeof window !== "undefined"
+            ? localStorage.getItem("nova_model")?.trim() || DEFAULT_MODEL_ID
+            : DEFAULT_MODEL_ID),
+        system: systemPromptRef.current,
+        sessionId: sessionIdRef.current,
+      }),
     }),
   });
 
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const prevBusyRef = useRef(false);
   const isBusy = status === "submitted" || status === "streaming";
 
   const fetchSessions = useCallback(async (query = "", selectLatest = false) => {
@@ -137,9 +198,17 @@ export default function ChatPage() {
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("nova-theme");
-      if (saved === "light") setDarkMode(false);
-      if (saved === "dark") setDarkMode(true);
+      const savedTheme = localStorage.getItem("nova-theme");
+      if (savedTheme === "light") setDarkMode(false);
+      if (savedTheme === "dark") setDarkMode(true);
+
+      const savedBase = localStorage.getItem("nova_base_url") || "";
+      const savedKey = localStorage.getItem("nova_api_key") || "";
+      const savedModel = localStorage.getItem("nova_model") || DEFAULT_MODEL_ID;
+
+      setCustomBaseUrl(savedBase);
+      setCustomApiKey(savedKey);
+      setModelName(savedModel);
     } catch {}
   }, []);
 
@@ -153,6 +222,68 @@ export default function ChatPage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, status, error]);
+
+  function saveProviderSettings() {
+    const cleanBase = customBaseUrl.trim();
+    const cleanKey = customApiKey.trim();
+    const cleanModel = modelName.trim() || DEFAULT_MODEL_ID;
+
+    try {
+      localStorage.setItem("nova_base_url", cleanBase);
+      localStorage.setItem("nova_api_key", cleanKey);
+      localStorage.setItem("nova_model", cleanModel);
+    } catch {}
+
+    setModelName(cleanModel);
+    setProviderStatus("Provider settings saved.");
+  }
+
+  async function handleFetchModels() {
+    setIsFetchingModels(true);
+    setProviderStatus(null);
+
+    const cleanBase = customBaseUrl.trim();
+    const cleanKey = customApiKey.trim();
+
+    try {
+      const res = await fetch("/api/models", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(cleanKey ? { "x-api-key": cleanKey } : {}),
+          ...(cleanBase ? { "x-base-url": cleanBase } : {}),
+        },
+        body: JSON.stringify({
+          baseUrl: cleanBase,
+          apiKey: cleanKey,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setProviderStatus(data?.error || "Failed to fetch models.");
+        return;
+      }
+
+      const modelsList: string[] = Array.isArray(data?.models) ? data.models : [];
+      setAvailableModels(modelsList);
+
+      if (modelsList.length > 0 && !modelsList.includes(modelName.trim())) {
+        setModelName(modelsList[0]);
+        try {
+          localStorage.setItem("nova_model", modelsList[0]);
+        } catch {}
+      }
+
+      setProviderStatus(`${modelsList.length} model(s) loaded.`);
+    } catch (err) {
+      setProviderStatus(
+        err instanceof Error ? err.message : "Network error while fetching models."
+      );
+    } finally {
+      setIsFetchingModels(false);
+    }
+  }
 
   async function handleSelectSession(targetId: string) {
     if (isBusy || editingSessionId === targetId) return;
@@ -275,9 +406,16 @@ export default function ChatPage() {
   function handleSend(text: string) {
     const trimmed = text.trim();
     if (!trimmed || isBusy) return;
+    const activeModel = modelName.trim() || DEFAULT_MODEL_ID;
     sendMessage(
       { text: trimmed },
-      { body: { model: MODEL_ID, system: systemPrompt, sessionId } }
+      {
+        headers: {
+          ...(customApiKey.trim() ? { "x-api-key": customApiKey.trim() } : {}),
+          ...(customBaseUrl.trim() ? { "x-base-url": customBaseUrl.trim() } : {}),
+        },
+        body: { model: activeModel, system: systemPrompt, sessionId },
+      }
     );
     setInput("");
   }
@@ -293,10 +431,12 @@ export default function ChatPage() {
     setTimeout(() => setCopiedId(null), 1800);
   }
 
+  const activeModelDisplay = modelName.trim() || DEFAULT_MODEL_ID;
+
   return (
     <div
       className={`relative flex h-screen w-full overflow-hidden transition-colors duration-200 ${
-        darkMode ? "bg-[#090D16] text-slate-100" : "bg-slate-50 text-slate-900"
+        darkMode ? "bg-[#090D17] text-slate-100" : "bg-slate-50 text-slate-900"
       }`}
     >
       {/* Mobile Backdrop */}
@@ -513,19 +653,19 @@ export default function ChatPage() {
                 : "border-slate-200 bg-slate-50"
             }`}
           >
-            <div className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1.5 font-medium">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="flex shrink-0 items-center gap-1.5 font-medium">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 Streaming Ready
               </span>
               <span
-                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                className={`truncate rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                   darkMode
                     ? "bg-indigo-500/20 text-indigo-300"
                     : "bg-indigo-100 text-indigo-700"
                 }`}
               >
-                {MODEL_ID}
+                {activeModelDisplay}
               </span>
             </div>
           </div>
@@ -536,10 +676,10 @@ export default function ChatPage() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
         <header
-          className={`z-20 flex h-16 backdrop-blur-2xl shrink-0 items-center justify-between border-b px-4 transition-colors ${
+          className={`under-header-glow z-20 flex h-16 shrink-0 items-center justify-between border-b px-4 transition-colors ${
             darkMode
-              ? "border-white/10 bg-[#090D16]/80"
-              : "border-slate-200 bg-white/80"
+              ? "border-indigo-400/25 bg-[#090D17]/75"
+              : "border-indigo-500/20 bg-white/80"
           }`}
         >
           <div className="flex items-center gap-3">
@@ -555,17 +695,20 @@ export default function ChatPage() {
               <PanelLeft className="h-5 w-5" />
             </button>
 
-            {/* Fixed Model Badge */}
-            <div
-              className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-sm font-semibold shadow-sm ${
+            {/* Active Model Badge */}
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="Change Model / API Settings"
+              className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-sm font-semibold shadow-sm transition ${
                 darkMode
-                  ? "border-white/10 bg-white/5 text-slate-100"
-                  : "border-slate-200 bg-white text-slate-800"
+                  ? "border-white/10 bg-white/5 text-slate-100 hover:bg-white/10"
+                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
               }`}
             >
-              <span className="h-2 w-2 rounded-full bg-linear-to-r from-indigo-500 to-cyan-400" />
-              <span>{MODEL_LABEL}</span>
-            </div>
+              <span className="h-2 w-2 rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400" />
+              <span>{activeModelDisplay}</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-2">
@@ -577,7 +720,7 @@ export default function ChatPage() {
                   ? "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
                   : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
               }`}
-              title="Assistant Settings"
+              title="Assistant & API Settings"
             >
               <SlidersHorizontal className="h-4 w-4" />
             </button>
@@ -728,7 +871,7 @@ export default function ChatPage() {
             {status === "submitted" && (
               <div className="flex items-center gap-2.5 text-xs text-slate-400">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-                <span>Waiting for {MODEL_LABEL}...</span>
+                <span>Waiting for {activeModelDisplay}...</span>
               </div>
             )}
 
@@ -759,7 +902,7 @@ export default function ChatPage() {
         <footer
           className={`border-t px-4 py-4 backdrop-blur-xl transition-colors ${
             darkMode
-              ? "border-white/10 bg-[#090D16]/85"
+              ? "border-white/10 bg-[#090D17]/85"
               : "border-slate-200 bg-white/85"
           }`}
         >
@@ -828,14 +971,14 @@ export default function ChatPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md space-y-4 rounded-2xl border p-5 shadow-2xl ${
+            className={`max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border p-5 shadow-2xl ${
               darkMode
                 ? "border-white/10 bg-[#111827] text-slate-100"
                 : "border-slate-200 bg-white text-slate-900"
             }`}
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">Assistant Settings</h2>
+              <h2 className="text-base font-bold">Assistant & API Settings</h2>
               <button
                 type="button"
                 onClick={() => setSettingsOpen(false)}
@@ -846,7 +989,118 @@ export default function ChatPage() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div>
+
+            <div className="space-y-3" dir="ltr">
+              <div>
+                <label
+                  className={`mb-1 block text-xs font-semibold ${
+                    darkMode ? "text-slate-300" : "text-slate-600"
+                  }`}
+                >
+                  Base URL
+                </label>
+                <input
+                  type="text"
+                  value={customBaseUrl}
+                  onChange={(e) => setCustomBaseUrl(e.target.value)}
+                  placeholder="https://1xai.ir/v1"
+                  className={`w-full rounded-xl border px-3 py-2 text-xs outline-none focus:border-indigo-500 ${
+                    darkMode
+                      ? "border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500"
+                      : "border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400"
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label
+                  className={`mb-1 block text-xs font-semibold ${
+                    darkMode ? "text-slate-300" : "text-slate-600"
+                  }`}
+                >
+                  API Key
+                </label>
+                <input
+                  type="password"
+                  value={customApiKey}
+                  onChange={(e) => setCustomApiKey(e.target.value)}
+                  placeholder="sk-..."
+                  className={`w-full rounded-xl border px-3 py-2 text-xs outline-none focus:border-indigo-500 ${
+                    darkMode
+                      ? "border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500"
+                      : "border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400"
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label
+                  className={`mb-1 block text-xs font-semibold ${
+                    darkMode ? "text-slate-300" : "text-slate-600"
+                  }`}
+                >
+                  Model ID
+                </label>
+                <input
+                  type="text"
+                  list="provider-models-list"
+                  value={modelName}
+                  onChange={(e) => setModelName(e.target.value)}
+                  placeholder={DEFAULT_MODEL_ID}
+                  className={`w-full rounded-xl border px-3 py-2 text-xs outline-none focus:border-indigo-500 ${
+                    darkMode
+                      ? "border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500"
+                      : "border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400"
+                  }`}
+                />
+                <datalist id="provider-models-list">
+                  {availableModels.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={saveProviderSettings}
+                  className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+                >
+                  Save Provider
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={isFetchingModels}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                    darkMode
+                      ? "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isFetchingModels ? "animate-spin" : ""}`}
+                  />
+                  <span>{isFetchingModels ? "Loading..." : "Fetch Models"}</span>
+                </button>
+              </div>
+
+              {providerStatus && (
+                <p
+                  className={`text-xs ${
+                    darkMode ? "text-indigo-300" : "text-indigo-600"
+                  }`}
+                >
+                  {providerStatus}
+                </p>
+              )}
+            </div>
+
+            <div
+              className={`border-t pt-3 ${
+                darkMode ? "border-white/10" : "border-slate-200"
+              }`}
+            >
               <label
                 className={`mb-1.5 block text-xs font-semibold ${
                   darkMode ? "text-slate-300" : "text-slate-600"
@@ -855,7 +1109,7 @@ export default function ChatPage() {
                 System Prompt
               </label>
               <textarea
-                rows={4}
+                rows={3}
                 value={systemPrompt}
                 onChange={(e) => setSystemPrompt(e.target.value)}
                 className={`w-full rounded-xl border p-3 text-xs leading-6 outline-none focus:border-indigo-500 ${
@@ -865,10 +1119,14 @@ export default function ChatPage() {
                 }`}
               />
             </div>
-            <div className="flex justify-end">
+
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setSettingsOpen(false)}
+                onClick={() => {
+                  saveProviderSettings();
+                  setSettingsOpen(false);
+                }}
                 className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
               >
                 Done

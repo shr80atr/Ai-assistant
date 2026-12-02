@@ -1,0 +1,20 @@
+services:
+  nova-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nova-ai-app
+    restart: unless-stopped
+    shm_size: "1g"
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=file:/app/data/prod.db
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.tars.chat/v1}
+    volumes:
+      - nova_sqlite_data:/app/data
+
+volumes:
+  nova_sqlite_data:
