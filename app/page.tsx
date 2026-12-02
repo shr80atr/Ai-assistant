@@ -87,13 +87,16 @@ export default function ChatPage() {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
 
-  // Dynamic Provider & Model states
+  // Dynamic Provider & Model states (API key is never stored in localStorage)
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [customApiKey, setCustomApiKey] = useState("");
   const [modelName, setModelName] = useState(DEFAULT_MODEL_ID);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [providerStatus, setProviderStatus] = useState<string | null>(null);
+
+  // Auto-dismissing error state
+  const [visibleError, setVisibleError] = useState<string | null>(null);
 
   // Rename & Delete states
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -104,7 +107,6 @@ export default function ChatPage() {
   const prevBusyRef = useRef(false);
 
   const customBaseUrlRef = useRef(customBaseUrl);
-  const customApiKeyRef = useRef(customApiKey);
   const modelNameRef = useRef(modelName);
   const systemPromptRef = useRef(systemPrompt);
   const sessionIdRef = useRef(sessionId);
@@ -112,10 +114,6 @@ export default function ChatPage() {
   useEffect(() => {
     customBaseUrlRef.current = customBaseUrl;
   }, [customBaseUrl]);
-
-  useEffect(() => {
-    customApiKeyRef.current = customApiKey;
-  }, [customApiKey]);
 
   useEffect(() => {
     modelNameRef.current = modelName;
@@ -134,18 +132,12 @@ export default function ChatPage() {
       api: "/api/chat",
       headers: () => {
         const headers: Record<string, string> = {};
-        const key =
-          customApiKeyRef.current.trim() ||
-          (typeof window !== "undefined"
-            ? localStorage.getItem("nova_api_key")?.trim() || ""
-            : "");
         const base =
           customBaseUrlRef.current.trim() ||
           (typeof window !== "undefined"
             ? localStorage.getItem("nova_base_url")?.trim() || ""
             : "");
 
-        if (key) headers["x-api-key"] = key;
         if (base) headers["x-base-url"] = base;
         return headers;
       },
@@ -162,6 +154,35 @@ export default function ChatPage() {
   });
 
   const isBusy = status === "submitted" || status === "streaming";
+
+  // Auto-hide API error banner after 5 seconds
+  useEffect(() => {
+    if (!error) {
+      setVisibleError(null);
+      return;
+    }
+
+    setVisibleError(
+      error.message || "Check your server terminal and /api/chat route."
+    );
+
+    const timer = setTimeout(() => {
+      setVisibleError(null);
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, [error]);
+
+  // Auto-hide provider status notice after 5 seconds
+  useEffect(() => {
+    if (!providerStatus) return;
+
+    const timer = setTimeout(() => {
+      setProviderStatus(null);
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, [providerStatus]);
 
   const fetchSessions = useCallback(async (query = "", selectLatest = false) => {
     try {
@@ -198,16 +219,17 @@ export default function ChatPage() {
 
   useEffect(() => {
     try {
+      // Remove any legacy API key from localStorage
+      localStorage.removeItem("nova_api_key");
+
       const savedTheme = localStorage.getItem("nova-theme");
       if (savedTheme === "light") setDarkMode(false);
       if (savedTheme === "dark") setDarkMode(true);
 
       const savedBase = localStorage.getItem("nova_base_url") || "";
-      const savedKey = localStorage.getItem("nova_api_key") || "";
-      const savedModel = localStorage.getItem("nova_model") || DEFAULT_MODEL_ID;
+      if (savedBase) setCustomBaseUrl(savedBase);
 
-      setCustomBaseUrl(savedBase);
-      setCustomApiKey(savedKey);
+      const savedModel = localStorage.getItem("nova_model") || DEFAULT_MODEL_ID;
       setModelName(savedModel);
     } catch {}
   }, []);
@@ -221,21 +243,42 @@ export default function ChatPage() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, status, error]);
+  }, [messages, status, visibleError]);
 
-  function saveProviderSettings() {
+  async function saveProviderSettings() {
     const cleanBase = customBaseUrl.trim();
     const cleanKey = customApiKey.trim();
     const cleanModel = modelName.trim() || DEFAULT_MODEL_ID;
 
     try {
+      localStorage.removeItem("nova_api_key");
       localStorage.setItem("nova_base_url", cleanBase);
-      localStorage.setItem("nova_api_key", cleanKey);
       localStorage.setItem("nova_model", cleanModel);
     } catch {}
 
     setModelName(cleanModel);
-    setProviderStatus("Provider settings saved.");
+
+    try {
+      if (cleanKey) {
+        const res = await fetch("/api/provider-key", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiKey: cleanKey }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setProviderStatus(data?.error || "Failed to save API key.");
+          return;
+        }
+        setCustomApiKey("");
+      }
+
+      setProviderStatus("Provider settings saved.");
+    } catch (err) {
+      setProviderStatus(
+        err instanceof Error ? err.message : "Failed to save provider settings."
+      );
+    }
   }
 
   async function handleFetchModels() {
@@ -246,16 +289,25 @@ export default function ChatPage() {
     const cleanKey = customApiKey.trim();
 
     try {
+      if (cleanKey) {
+        const keyRes = await fetch("/api/provider-key", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiKey: cleanKey }),
+        });
+        if (keyRes.ok) {
+          setCustomApiKey("");
+        }
+      }
+
       const res = await fetch("/api/models", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(cleanKey ? { "x-api-key": cleanKey } : {}),
           ...(cleanBase ? { "x-base-url": cleanBase } : {}),
         },
         body: JSON.stringify({
           baseUrl: cleanBase,
-          apiKey: cleanKey,
         }),
       });
 
@@ -293,6 +345,7 @@ export default function ChatPage() {
     }
 
     setLoadingSessionId(targetId);
+    setVisibleError(null);
     try {
       const res = await fetch(`/api/sessions/${targetId}`, {
         cache: "no-store",
@@ -390,6 +443,7 @@ export default function ChatPage() {
           if (isBusy) stop();
           setSessionId(null);
           setMessages([]);
+          setVisibleError(null);
         }
         if (editingSessionId === targetId) {
           setEditingSessionId(null);
@@ -406,12 +460,12 @@ export default function ChatPage() {
   function handleSend(text: string) {
     const trimmed = text.trim();
     if (!trimmed || isBusy) return;
+    setVisibleError(null);
     const activeModel = modelName.trim() || DEFAULT_MODEL_ID;
     sendMessage(
       { text: trimmed },
       {
         headers: {
-          ...(customApiKey.trim() ? { "x-api-key": customApiKey.trim() } : {}),
           ...(customBaseUrl.trim() ? { "x-base-url": customBaseUrl.trim() } : {}),
         },
         body: { model: activeModel, system: systemPrompt, sessionId },
@@ -498,6 +552,7 @@ export default function ChatPage() {
               setMessages([]);
               setSessionId(null);
               setEditingSessionId(null);
+              setVisibleError(null);
               setSidebarOpen(false);
             }}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3.5 py-2.5 text-sm font-medium text-white shadow-md shadow-indigo-600/20 transition hover:from-indigo-500 hover:to-violet-500"
@@ -875,22 +930,32 @@ export default function ChatPage() {
               </div>
             )}
 
-            {/* Visible Error Banner */}
-            {error && (
+            {/* Auto-dismissing Error Banner */}
+            {visibleError && (
               <div
-                className={`flex items-start gap-2.5 rounded-2xl border p-4 text-xs ${
+                className={`flex items-start justify-between gap-2.5 rounded-2xl border p-4 text-xs transition-opacity duration-300 ${
                   darkMode
                     ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
                     : "border-rose-200 bg-rose-50 text-rose-700"
                 }`}
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <div className="min-w-0">
-                  <div className="font-bold">API Request Failed</div>
-                  <div className="mt-1 wrap-break-word font-mono text-[11px]">
-                    {error.message || "Check your server terminal and /api/chat route."}
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-bold">API Request Failed</div>
+                    <div className="mt-1 wrap-break-word font-mono text-[11px]">
+                      {visibleError}
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setVisibleError(null)}
+                  aria-label="Dismiss error"
+                  className="rounded-lg p-1 opacity-70 transition hover:opacity-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             )}
 
@@ -1022,6 +1087,7 @@ export default function ChatPage() {
                 </label>
                 <input
                   type="password"
+                  autoComplete="off"
                   value={customApiKey}
                   onChange={(e) => setCustomApiKey(e.target.value)}
                   placeholder="sk-..."
@@ -1123,8 +1189,8 @@ export default function ChatPage() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  saveProviderSettings();
+                onClick={async () => {
+                  await saveProviderSettings();
                   setSettingsOpen(false);
                 }}
                 className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
