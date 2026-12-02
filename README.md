@@ -33,14 +33,14 @@ OPENAI_BASE_URL=[your_api_key](your_api_key)
 '''
 
 
-### 2. Build and Run the Container
+ 2. Build and Run the Container
 Bash
 docker compose up -d --build
 If the image has already been built and you only need to start the container:
 
 Bash
 docker compose up -d
-###3. Verify Startup Logs
+3. Verify Startup Logs
 Check that Prisma migrations and the Next.js server start cleanly:
 
 Bash
